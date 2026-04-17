@@ -42,6 +42,7 @@ COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 
 COPY ./bin/backup /usr/local/bin/backup
 COPY ./bin/notify-failure /usr/local/bin/notify-failure
+COPY ./bin/prune /usr/local/bin/prune
 COPY ./bin/start /usr/local/bin/start
 
 # Override the upstream ENTRYPOINT (docker-entrypoint.sh) and CMD (mysqld) so the server runtime never starts in this image.

@@ -33,6 +33,8 @@ echo "$$" > "${BACKUP_LOCKFILE_PATH}"
 
 trap cleanup INT TERM EXIT
 
+BACKUP_FILENAME_TIMESTAMPED="${BACKUP_FILENAME_TIMESTAMPED:-false}"
+BACKUP_MAX_VERSIONS="${BACKUP_MAX_VERSIONS:-0}"
 MYSQL_PORT="${MYSQL_PORT:-3306}"
 
 [ -n "${MYSQL_HOST:-}" ] || fatal "'MYSQL_HOST' is not set"
@@ -41,10 +43,26 @@ MYSQL_PORT="${MYSQL_PORT:-3306}"
 [ -n "${MYSQL_DB:-}" ] || fatal "'MYSQL_DB' is not set"
 [ -n "${RCLONE_REMOTE:-}" ] || fatal "'RCLONE_REMOTE' is not set"
 
+if ! [ "${BACKUP_MAX_VERSIONS}" -ge 0 ] 2>/dev/null
+then
+  fatal "'BACKUP_MAX_VERSIONS' must be a non-negative integer (got '${BACKUP_MAX_VERSIONS}')"
+fi
+
+if [ "${BACKUP_MAX_VERSIONS}" -gt 0 ] && [ "${BACKUP_FILENAME_TIMESTAMPED}" != "true" ]
+then
+  warn "'BACKUP_MAX_VERSIONS' has no effect without 'BACKUP_FILENAME_TIMESTAMPED=true'"
+fi
+
 # Pass the password via env so it does not appear in `ps`.
 export MYSQL_PWD="${MYSQL_PASSWORD}"
 
-DUMP_FILENAME="${MYSQL_DB}.sql.zst"
+if [ "${BACKUP_FILENAME_TIMESTAMPED}" = "true" ]
+then
+  DUMP_FILENAME="${MYSQL_DB}-$(date -u +%Y-%m-%d-%H-%M-%S-UTC).sql.zst"
+else
+  DUMP_FILENAME="${MYSQL_DB}.sql.zst"
+fi
+
 DUMP_PATH="/tmp/${DUMP_FILENAME}"
 
 info "dumping database '${MYSQL_DB}' to ${DUMP_PATH}"
@@ -70,5 +88,10 @@ info "uploading ${DUMP_FILENAME} to ${RCLONE_REMOTE}"
 rclone copyto \
   "${DUMP_PATH}" \
   "${RCLONE_REMOTE}/${DUMP_FILENAME}" || fatal "failed to upload dump to ${RCLONE_REMOTE}"
+
+if [ "${BACKUP_FILENAME_TIMESTAMPED}" = "true" ] && [ "${BACKUP_MAX_VERSIONS}" -gt 0 ]
+then
+  /usr/local/bin/prune || warn "prune step failed"
+fi
 
 info "backup complete: ${RCLONE_REMOTE}/${DUMP_FILENAME}"

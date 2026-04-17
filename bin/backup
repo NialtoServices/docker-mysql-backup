@@ -1,0 +1,74 @@
+#!/bin/sh
+
+set -o pipefail
+umask 077
+
+info() {
+  echo "$(basename "$0") [$(date +'%Y-%m-%d %H:%M:%S %Z')]  INFO: $*" >&2
+}
+
+warn() {
+  echo "$(basename "$0") [$(date +'%Y-%m-%d %H:%M:%S %Z')]  WARN: $*" >&2
+}
+
+fatal() {
+  echo "$(basename "$0") [$(date +'%Y-%m-%d %H:%M:%S %Z')] FATAL: $*" >&2
+  exit 1
+}
+
+cleanup() {
+  [ -n "${DUMP_PATH:-}" ] && rm -f "${DUMP_PATH}"
+}
+
+[ "$(id -u)" -eq 0 ] || fatal "superuser privileges are required to perform a backup"
+
+BACKUP_LOCKFILE_PATH="/run/lock/backup.lock"
+
+info "acquiring lock on ${BACKUP_LOCKFILE_PATH}"
+mkdir -p "$(dirname "${BACKUP_LOCKFILE_PATH}")" || fatal "failed to create lock directory"
+exec 9>"${BACKUP_LOCKFILE_PATH}"
+flock -x -n 9 || fatal "another backup is already running"
+
+echo "$$" > "${BACKUP_LOCKFILE_PATH}"
+
+trap cleanup INT TERM EXIT
+
+MYSQL_PORT="${MYSQL_PORT:-3306}"
+
+[ -n "${MYSQL_HOST:-}" ] || fatal "'MYSQL_HOST' is not set"
+[ -n "${MYSQL_USER:-}" ] || fatal "'MYSQL_USER' is not set"
+[ -n "${MYSQL_PASSWORD:-}" ] || fatal "'MYSQL_PASSWORD' is not set"
+[ -n "${MYSQL_DB:-}" ] || fatal "'MYSQL_DB' is not set"
+[ -n "${RCLONE_REMOTE:-}" ] || fatal "'RCLONE_REMOTE' is not set"
+
+# Pass the password via env so it does not appear in `ps`.
+export MYSQL_PWD="${MYSQL_PASSWORD}"
+
+DUMP_FILENAME="${MYSQL_DB}.sql.zst"
+DUMP_PATH="/tmp/${DUMP_FILENAME}"
+
+info "dumping database '${MYSQL_DB}' to ${DUMP_PATH}"
+# --set-gtid-purged=OFF suppresses the SET @@GLOBAL.GTID_PURGED statement that
+# would otherwise break restores into servers with existing GTID state.
+mysqldump \
+  --host="${MYSQL_HOST}" \
+  --port="${MYSQL_PORT}" \
+  --user="${MYSQL_USER}" \
+  --single-transaction \
+  --quick \
+  --routines \
+  --triggers \
+  --events \
+  --no-tablespaces \
+  --skip-dump-date \
+  --set-gtid-purged=OFF \
+  "${MYSQL_DB}" \
+  | zstd -T0 -19 --long -o "${DUMP_PATH}" \
+  || fatal "failed to dump database '${MYSQL_DB}'"
+
+info "uploading ${DUMP_FILENAME} to ${RCLONE_REMOTE}"
+rclone copyto \
+  "${DUMP_PATH}" \
+  "${RCLONE_REMOTE}/${DUMP_FILENAME}" || fatal "failed to upload dump to ${RCLONE_REMOTE}"
+
+info "backup complete: ${RCLONE_REMOTE}/${DUMP_FILENAME}"

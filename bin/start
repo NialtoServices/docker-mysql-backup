@@ -1,0 +1,15 @@
+#!/bin/sh
+
+set -eu
+
+BACKUP_SCHEDULE="${BACKUP_SCHEDULE:-0 0 * * *}"
+
+export -p > /run/backup.env
+
+echo "# root" > /var/spool/cron/root
+# Redirect each cron job's stdout/stderr to pid 1's fds so `docker logs` sees it;
+# cronie otherwise captures job output for MAILTO, which gets dropped in a container.
+echo "${BACKUP_SCHEDULE} . /run/backup.env; /bin/nice -n 10 /usr/local/bin/notify-failure /usr/local/bin/backup >/proc/1/fd/1 2>/proc/1/fd/2" >> /var/spool/cron/root
+chmod 600 /var/spool/cron/root
+
+exec /usr/sbin/crond -n
